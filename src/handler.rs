@@ -17,3 +17,19 @@ impl ClientHandler for MyClientHandler {
         Ok(())
     }
 }
+
+pub struct ModernClientHandler;
+
+#[async_trait]
+impl rust_mcp_sdk_v2::mcp_client::ClientHandler for ModernClientHandler {
+    async fn handle_process_error(
+        &self,
+        error_message: String,
+        runtime: &dyn rust_mcp_sdk_v2::McpClient,
+    ) -> std::result::Result<(), rust_mcp_sdk_v2::schema::RpcError> {
+        if !runtime.is_shut_down().await {
+            eprintln!("{error_message}");
+        }
+        Ok(())
+    }
+}

@@ -16,7 +16,7 @@ keywords = [
 homepage = "https://rust-mcp-stack.github.io/mcp-discovery"
 license = "MIT"
 edition = "2021"
-rust-version = "1.80.0"
+rust-version = "1.89.0"
 
 [lib]
 name = "mcp_discovery"
@@ -37,6 +37,11 @@ rust-mcp-sdk = { version = "1.0", default-features = false, features = [
     "stdio",
     "streamable-http",
     "auth",
+] }
+rust-mcp-sdk-v2 = { package = "rust-mcp-sdk", version = "2.4", default-features = false, features = [
+    "client",
+    "stdio",
+    "streamable-http",
 ] }
 
 clap = { version = "4.5", features = ["derive"] }
@@ -68,6 +73,7 @@ tracing-subscriber = { version = "0.3", features = [
 ] }
 [dev-dependencies]
 tempfile = "3"
+tokio = { version = "1.4", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 
 # The profile that 'dist' will build with
 [profile.dist]
