@@ -302,6 +302,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -425,6 +431,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
+]
+
+[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -533,6 +548,7 @@ dependencies = [
  "block-buffer 0.12.1",
  "const-oid",
  "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
@@ -832,6 +848,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -1237,7 +1262,8 @@ dependencies = [
  "html-escape",
  "path-clean",
  "regex",
- "rust-mcp-sdk",
+ "rust-mcp-sdk 1.1.0",
+ "rust-mcp-sdk 2.4.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1418,7 +1444,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
 dependencies = [
  "digest 0.10.7",
- "hmac",
+ "hmac 0.12.1",
 ]
 
 [[package]]
@@ -1761,6 +1787,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-mcp-schema"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7f1b5ea8c24112db6941948e61ff26d997189ffb5fe579f8ad915a1055c5cd9"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rust-mcp-sdk"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1775,8 +1811,8 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "reqwest",
- "rust-mcp-schema",
- "rust-mcp-transport",
+ "rust-mcp-schema 1.0.0",
+ "rust-mcp-transport 1.0.1",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -1790,6 +1826,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust-mcp-sdk"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67ae4d8ed4521063b5b20c48dcad8ee5db6f8884e66579037687592e17f28c48"
+dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "futures",
+ "hmac 0.13.0",
+ "http",
+ "http-body",
+ "http-body-util",
+ "rust-mcp-schema 2.1.0",
+ "rust-mcp-transport 2.2.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
 name = "rust-mcp-transport"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1799,13 +1862,34 @@ dependencies = [
  "bytes",
  "futures",
  "reqwest",
- "rust-mcp-schema",
+ "rust-mcp-schema 1.0.0",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
  "tokio",
  "tokio-stream",
  "tracing",
+]
+
+[[package]]
+name = "rust-mcp-transport"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43bec05b423757f30701cf01a1d81d057b40473aa34db3d6a84f592339f7d3fc"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "http",
+ "reqwest",
+ "rust-mcp-schema 2.1.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "web-time",
 ]
 
 [[package]]
@@ -2959,7 +3043,7 @@ dependencies = [
  "displaydoc",
  "flate2",
  "getrandom 0.3.4",
- "hmac",
+ "hmac 0.12.1",
  "indexmap",
  "lzma-rs",
  "memchr",

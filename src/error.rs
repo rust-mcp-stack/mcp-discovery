@@ -11,6 +11,8 @@ pub enum DiscoveryError {
     InvalidTemplate(String),
     #[error("{0}")]
     InvalidSchema(String),
+    #[error("Invalid response from MCP server: {0}")]
+    InvalidResponse(String),
     #[error("{0}")]
     ParseTemplate(String),
     #[error("Failed to fetch remote template '{url}': {err}")]
@@ -29,6 +31,12 @@ pub enum DiscoveryError {
     IoError(#[from] std::io::Error),
     #[error("{0}")]
     McpSdkError(#[from] McpSdkError),
+    #[error("{0}")]
+    ModernMcpSdkError(#[from] rust_mcp_sdk_v2::error::McpSdkError),
+    #[error("Discovery failed using MCP protocol version {protocol}: {error}")]
+    ProtocolAttemptFailed { protocol: String, error: String },
+    #[error("Could not negotiate a supported MCP protocol version. Attempts: {attempts}")]
+    ProtocolNegotiationFailed { attempts: String },
     #[error("{0}")]
     OAuth(#[from] rust_mcp_sdk::auth::ClientError),
     #[error("{0}")]

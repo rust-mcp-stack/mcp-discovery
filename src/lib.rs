@@ -4,6 +4,7 @@ pub mod auth;
 pub mod error;
 mod fetcher;
 mod handler;
+mod protocol;
 mod render_template;
 mod schema;
 mod std_output;
@@ -12,7 +13,6 @@ mod templates;
 mod types;
 mod utils;
 
-use rust_mcp_sdk::error::McpSdkError;
 use rust_mcp_sdk::mcp_client::McpClientOptions;
 use rust_mcp_sdk::{mcp_icon, ToMcpClientHandler};
 use serde_json::{to_value, Map, Value};
@@ -39,6 +39,7 @@ use rust_mcp_sdk::{
     StreamableTransportOptions, TransportOptions,
 };
 use schema::tool_params;
+use std::collections::HashMap;
 use std::io::stdout;
 use std::sync::Arc;
 use std_output::{print_header, print_list, print_summary};
@@ -331,10 +332,7 @@ impl McpDiscovery {
 
         tracing::trace!("retrieving tools...");
 
-        let tools_result = client
-            .request_tool_list(Some(PaginatedRequestParams::default()))
-            .await?
-            .tools;
+        let tools_result = list_legacy_tools(&client).await?;
 
         let mut tools: Vec<_> = tools_result
             .iter()
@@ -367,10 +365,7 @@ impl McpDiscovery {
         }
         tracing::trace!("retrieving prompts...");
 
-        let prompts: Vec<Prompt> = client
-            .request_prompt_list(Some(PaginatedRequestParams::default()))
-            .await?
-            .prompts;
+        let prompts = list_legacy_prompts(&client).await?;
 
         Ok(Some(prompts))
     }
@@ -386,10 +381,7 @@ impl McpDiscovery {
 
         tracing::trace!("retrieving resources...");
 
-        let resources: Vec<Resource> = client
-            .request_resource_list(Some(PaginatedRequestParams::default()))
-            .await?
-            .resources;
+        let resources = list_legacy_resources(&client).await?;
 
         Ok(Some(resources))
     }
@@ -405,11 +397,8 @@ impl McpDiscovery {
 
         tracing::trace!("retrieving resource templates...");
 
-        let result = client
-            .request_resource_template_list(Some(PaginatedRequestParams::default()))
-            .await;
-        match result {
-            Ok(data) => Ok(Some(data.resource_templates)),
+        match list_legacy_resource_templates(&client).await {
+            Ok(templates) => Ok(Some(templates)),
             Err(err) => {
                 tracing::trace!("Unable to retrieve resource templates : {}", err);
                 Ok(None)
@@ -419,8 +408,111 @@ impl McpDiscovery {
 
     /// Discovers all MCP server capabilities and stores them internally.
     pub async fn discover(&mut self) -> DiscoveryResult<&McpServerInfo> {
-        let client = self.try_launch_mcp_server().await?;
+        self.server_info = None;
 
+        let headers = match self.options.mcp_url() {
+            Some(url) => auth::resolve_headers(self.options.mcp_auth(), url).await?,
+            None => None,
+        };
+
+        let mut attempts = Vec::new();
+
+        print_protocol_attempt(protocol::MODERN_PROTOCOL_VERSION);
+        let modern_result = {
+            let launch_command = self.options.mcp_launch_command();
+            let config = protocol::ConnectionConfig {
+                url: self.options.mcp_url().map(String::as_str),
+                launch_command: launch_command.as_slice(),
+                headers: headers.as_ref(),
+            };
+            protocol::discover_modern(&config).await
+        };
+
+        match modern_result {
+            Ok(server_info) => {
+                self.server_info = Some(server_info);
+                return self
+                    .server_info
+                    .as_ref()
+                    .ok_or(DiscoveryError::NotDiscovered);
+            }
+            Err(protocol::AttemptError::Negotiation(error)) => {
+                attempts.push(format!("{}: {}", protocol::MODERN_PROTOCOL_VERSION, error))
+            }
+            Err(protocol::AttemptError::Fatal(error)) => {
+                return Err(DiscoveryError::ProtocolAttemptFailed {
+                    protocol: protocol::MODERN_PROTOCOL_VERSION.to_string(),
+                    error: error.to_string(),
+                });
+            }
+        }
+
+        print_protocol_attempt(protocol::LEGACY_PROTOCOL_VERSION);
+        match self.discover_legacy(headers.as_ref()).await {
+            Ok(server_info) => {
+                self.server_info = Some(server_info);
+                return self
+                    .server_info
+                    .as_ref()
+                    .ok_or(DiscoveryError::NotDiscovered);
+            }
+            Err(protocol::AttemptError::Negotiation(error)) => {
+                attempts.push(format!("{}: {}", protocol::LEGACY_PROTOCOL_VERSION, error))
+            }
+            Err(protocol::AttemptError::Fatal(error)) => {
+                return Err(DiscoveryError::ProtocolAttemptFailed {
+                    protocol: protocol::LEGACY_PROTOCOL_VERSION.to_string(),
+                    error: error.to_string(),
+                });
+            }
+        }
+
+        Err(DiscoveryError::ProtocolNegotiationFailed {
+            attempts: attempts.join("; "),
+        })
+    }
+
+    async fn discover_legacy(
+        &mut self,
+        headers: Option<&HashMap<String, String>>,
+    ) -> Result<McpServerInfo, protocol::AttemptError> {
+        let client = match self
+            .launch_mcp_server(ProtocolVersion::V2025_11_25, headers)
+            .await
+        {
+            Ok(client) => client,
+            Err(err) => return Err(protocol::AttemptError::Fatal(err.into())),
+        };
+
+        tracing::trace!("Launching MCP server ...");
+        if let Err(err) = client.clone().start().await {
+            let _ = client.shut_down().await;
+            return Err(protocol::classify_legacy_error(err));
+        }
+        tracing::trace!("MCP server started successfully.");
+
+        let negotiated_version = match client.server_info() {
+            Some(info) => info.protocol_version,
+            None => {
+                let _ = client.shut_down().await;
+                return Err(protocol::AttemptError::Fatal(
+                    DiscoveryError::ServerNotInitialized,
+                ));
+            }
+        };
+        if negotiated_version != protocol::LEGACY_PROTOCOL_VERSION {
+            let _ = client.shut_down().await;
+            return Err(protocol::AttemptError::Negotiation(format!(
+                "server negotiated unsupported protocol version {negotiated_version}"
+            )));
+        }
+
+        let result = self.collect_legacy(client.clone()).await;
+        let _ = client.shut_down().await;
+        result.map_err(protocol::AttemptError::Fatal)
+    }
+
+    async fn collect_legacy(&self, client: Arc<ClientRuntime>) -> DiscoveryResult<McpServerInfo> {
         let server_version = client
             .server_version()
             .ok_or(DiscoveryError::ServerNotInitialized)?;
@@ -476,7 +568,7 @@ impl McpDiscovery {
         let resources = self.resources(Arc::clone(&client)).await?;
         let resource_templates = self.resource_templates(Arc::clone(&client)).await?;
 
-        let server_info = McpServerInfo {
+        Ok(McpServerInfo {
             name: server_version.name,
             version: server_version.version,
             title: server_version.title,
@@ -487,47 +579,41 @@ impl McpDiscovery {
             prompts,
             resources,
             resource_templates,
-        };
-
-        self.server_info = Some(server_info);
-
-        Ok(self.server_info.as_ref().unwrap())
-    }
-
-    // Attempt server launch with multiple protocol versions when the latest protocol is not supported.
-    async fn try_launch_mcp_server(&self) -> SdkResult<Arc<ClientRuntime>> {
-        let protocol_versions = [
-            ProtocolVersion::V2025_11_25,
-            ProtocolVersion::V2025_06_18,
-            ProtocolVersion::V2025_03_26,
-        ];
-        for version in protocol_versions {
-            let current_version = format!("with protocol version: {}", version.to_string().bold(),);
-            println!("{}", current_version.bright_green());
-
-            match self.launch_mcp_server(version).await {
-                Ok(client) => return Ok(client),
-                Err(McpSdkError::Protocol { kind: _ }) => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Err(McpSdkError::Internal {
-            description: "Failed to launch the server.".into(),
         })
     }
 
-    /// Launches the MCP server as a subprocess and initializes the client.
+    /// Builds a legacy client runtime for the MCP server without starting it.
     async fn launch_mcp_server(
         &self,
         protocol_version: ProtocolVersion,
+        headers: Option<&HashMap<String, String>>,
     ) -> SdkResult<Arc<ClientRuntime>> {
         let client_details: InitializeRequestParams = InitializeRequestParams {
-            capabilities: ClientCapabilities{
-                elicitation: Some(ClientElicitation{ form: Some(Map::new()), url: Some(Map::new()) }),
+            capabilities: ClientCapabilities {
+                elicitation: Some(ClientElicitation {
+                    form: Some(Map::new()),
+                    url: Some(Map::new()),
+                }),
                 experimental: None,
-                roots: Some(ClientRoots{ list_changed:Some(true) }),
-                sampling: Some(ClientSampling{ context: Some(Map::new()), tools: Some(Map::new()) }),
-                tasks: Some(ClientTasks{ cancel: Some(Map::new()), list:Some(Map::new()), requests: Some(rust_mcp_sdk::schema::ClientTaskRequest { elicitation: Some(ClientTaskElicitation { create: Some(Map::new()) }), sampling:Some(ClientTaskSampling { create_message: Some(Map::new()) }) }) })
+                roots: Some(ClientRoots {
+                    list_changed: Some(true),
+                }),
+                sampling: Some(ClientSampling {
+                    context: Some(Map::new()),
+                    tools: Some(Map::new()),
+                }),
+                tasks: Some(ClientTasks {
+                    cancel: Some(Map::new()),
+                    list: Some(Map::new()),
+                    requests: Some(rust_mcp_sdk::schema::ClientTaskRequest {
+                        elicitation: Some(ClientTaskElicitation {
+                            create: Some(Map::new()),
+                        }),
+                        sampling: Some(ClientTaskSampling {
+                            create_message: Some(Map::new()),
+                        }),
+                    }),
+                }),
             },
             client_info: Implementation {
                 title: Some("MCP Discovery - By Rust MCP Stack".to_string()),
@@ -559,13 +645,8 @@ impl McpDiscovery {
             Some(url) => {
                 tracing::trace!("connecting to streamable HTTP server at {url}");
 
-                let custom_headers = auth::resolve_headers(self.options.mcp_auth(), url)
-                    .await
-                    .map_err(|err| McpSdkError::Internal {
-                        description: err.to_string(),
-                    })?;
                 let request_options = RequestOptions {
-                    custom_headers,
+                    custom_headers: headers.cloned(),
                     ..Default::default()
                 };
 
@@ -588,17 +669,18 @@ impl McpDiscovery {
                 })
             }
             None => {
-                let (mcp_command, mcp_args) = self.options.mcp_launch_command().split_at(1);
+                let Some((mcp_command, mcp_args)) = self.options.mcp_launch_command().split_first()
+                else {
+                    return Err(rust_mcp_sdk::error::McpSdkError::Internal {
+                        description: "No MCP server command was provided.".to_string(),
+                    });
+                };
 
-                tracing::trace!(
-                    "launching command : {} {}",
-                    mcp_command.first().map(String::as_ref).unwrap_or(""),
-                    mcp_args.join(" ")
-                );
+                tracing::trace!("launching command : {} {}", mcp_command, mcp_args.join(" "));
 
                 let transport = StdioTransport::create_with_server_launch(
-                    mcp_command.first().unwrap(),
-                    mcp_args.into(),
+                    mcp_command.clone(),
+                    mcp_args.to_vec(),
                     None,
                     TransportOptions::default(),
                 )?;
@@ -614,12 +696,90 @@ impl McpDiscovery {
             }
         };
 
-        tracing::trace!("Launching MCP server ...");
-
-        client.clone().start().await?;
-
-        tracing::trace!("MCP server started successfully.");
-
         Ok(client)
     }
+}
+
+fn legacy_page(cursor: Option<String>) -> PaginatedRequestParams {
+    PaginatedRequestParams {
+        cursor,
+        ..Default::default()
+    }
+}
+
+async fn list_legacy_tools(
+    client: &Arc<ClientRuntime>,
+) -> DiscoveryResult<Vec<rust_mcp_sdk::schema::Tool>> {
+    let mut tracker = protocol::CursorTracker::new("tools/list");
+    let mut cursor = None;
+    let mut tools = Vec::new();
+    loop {
+        let result = client
+            .request_tool_list(Some(legacy_page(cursor.take())))
+            .await?;
+        tools.extend(result.tools);
+        match tracker.next(result.next_cursor)? {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(tools)
+}
+
+async fn list_legacy_prompts(client: &Arc<ClientRuntime>) -> DiscoveryResult<Vec<Prompt>> {
+    let mut tracker = protocol::CursorTracker::new("prompts/list");
+    let mut cursor = None;
+    let mut prompts = Vec::new();
+    loop {
+        let result = client
+            .request_prompt_list(Some(legacy_page(cursor.take())))
+            .await?;
+        prompts.extend(result.prompts);
+        match tracker.next(result.next_cursor)? {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(prompts)
+}
+
+async fn list_legacy_resources(client: &Arc<ClientRuntime>) -> DiscoveryResult<Vec<Resource>> {
+    let mut tracker = protocol::CursorTracker::new("resources/list");
+    let mut cursor = None;
+    let mut resources = Vec::new();
+    loop {
+        let result = client
+            .request_resource_list(Some(legacy_page(cursor.take())))
+            .await?;
+        resources.extend(result.resources);
+        match tracker.next(result.next_cursor)? {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(resources)
+}
+
+async fn list_legacy_resource_templates(
+    client: &Arc<ClientRuntime>,
+) -> DiscoveryResult<Vec<ResourceTemplate>> {
+    let mut tracker = protocol::CursorTracker::new("resources/templates/list");
+    let mut cursor = None;
+    let mut templates = Vec::new();
+    loop {
+        let result = client
+            .request_resource_template_list(Some(legacy_page(cursor.take())))
+            .await?;
+        templates.extend(result.resource_templates);
+        match tracker.next(result.next_cursor)? {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(templates)
+}
+
+fn print_protocol_attempt(version: &str) {
+    let message = format!("with protocol version: {}", version.bold());
+    println!("{}", message.bright_green());
 }
